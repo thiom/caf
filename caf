@@ -1,0 +1,116 @@
+#!/bin/bash
+# caf <h>     – prevent sleep for h hours, even with the lid closed (decimals ok: caf 1.5)
+# caf off     – cancel immediately and restore normal sleep
+# caf status  – show current state
+#
+# macOS: `pmset -a disablesleep 1` (caffeinate alone does not prevent lid-close
+#        sleep on battery). A root background process restores the setting
+#        when the time is up.
+# Linux: `systemd-inhibit` blocks sleep, idle and the lid switch for the
+#        duration; the inhibitor is released automatically when time is up.
+
+MARKER="__caf_worker__"
+STATE="/tmp/caf.until"
+OS="$(uname -s)"
+
+usage() {
+    echo "Usage: caf <hours> | caf off | caf status" >&2
+    exit 1
+}
+
+# ---------- platform-specific helpers ----------
+
+is_active() {
+    if [[ "$OS" == "Darwin" ]]; then
+        pmset -g | grep -q "SleepDisabled[[:space:]]*1"
+    else
+        pgrep -f "$MARKER" >/dev/null
+    fi
+}
+
+stop_worker() {
+    if [[ "$OS" == "Darwin" ]]; then
+        sudo pkill -f "$MARKER" 2>/dev/null
+        sudo pmset -a disablesleep 0
+    else
+        pkill -f "$MARKER" 2>/dev/null
+    fi
+    rm -f "$STATE"
+}
+
+end_time() {  # $1 = seconds from now
+    if [[ "$OS" == "Darwin" ]]; then
+        date -v+"$1"S "+%H:%M (%b %d)"
+    else
+        date -d "+$1 seconds" "+%H:%M (%b %d)"
+    fi
+}
+
+start_worker() {  # $1 = seconds
+    if [[ "$OS" == "Darwin" ]]; then
+        # Ask for the password up front and stop any previous timer
+        sudo -v || exit 1
+        sudo pkill -f "$MARKER" 2>/dev/null
+        sudo pmset -a disablesleep 1 || exit 1
+        # Root background process that restores sleep when the time is up
+        sudo nohup /bin/bash -c "sleep $1; pmset -a disablesleep 0; rm -f '$STATE' # $MARKER" \
+            >/dev/null 2>&1 &
+        disown
+    else
+        command -v systemd-inhibit >/dev/null || {
+            echo "caf: systemd-inhibit not found (systemd is required on Linux)." >&2
+            exit 1
+        }
+        pkill -f "$MARKER" 2>/dev/null
+        nohup systemd-inhibit --what=sleep:idle:handle-lid-switch \
+            --who=caf --why="caf $MARKER" --mode=block \
+            /bin/bash -c "sleep $1; rm -f '$STATE' # $MARKER" \
+            >/dev/null 2>&1 &
+        disown
+        sleep 0.5
+        pgrep -f "$MARKER" >/dev/null || {
+            echo "caf: failed to take the sleep inhibitor (polkit permission?)." >&2
+            exit 1
+        }
+    fi
+}
+
+# ---------- commands ----------
+
+case "$1" in
+    off|stop|0)
+        stop_worker
+        echo "caf: normal sleep restored."
+        exit 0
+        ;;
+    status)
+        if is_active; then
+            if [[ -f "$STATE" ]]; then
+                echo "caf: sleep disabled until $(cat "$STATE")."
+            else
+                echo "caf: sleep disabled (no scheduled end – run 'caf off')."
+            fi
+        else
+            echo "caf: not active, sleep is normal."
+        fi
+        exit 0
+        ;;
+    ""|-h|--help)
+        usage
+        ;;
+esac
+
+if ! [[ "$1" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+    usage
+fi
+
+secs=$(awk -v h="$1" 'BEGIN { printf "%d", h * 3600 }')
+(( secs > 0 )) || usage
+
+start_worker "$secs"
+
+until_str=$(end_time "$secs")
+echo "$until_str" > "$STATE"
+
+echo "caf: sleep disabled for $1 h (until $until_str), even with the lid closed."
+echo "     Cancel: caf off   |   Status: caf status"
