@@ -21,6 +21,28 @@ usage() {
 
 # ---------- platform-specific helpers ----------
 
+# Run a command as root: passwordless if a sudoers rule allows it (e.g. when an
+# agent runs caf without a terminal), otherwise prompt if a terminal is present.
+psudo() {
+    sudo -n "$@" 2>/dev/null && return 0
+    if [[ -t 0 ]]; then
+        sudo "$@"
+    else
+        echo "caf: sudo needs a password and there is no terminal." >&2
+        echo "     See README: 'Passwordless caf on / caf off'." >&2
+        return 1
+    fi
+}
+
+kill_worker() {
+    pgrep -f "$MARKER" >/dev/null || return 0
+    if [[ "$OS" == "Darwin" ]]; then
+        psudo pkill -f "$MARKER"
+    else
+        pkill -f "$MARKER"
+    fi
+}
+
 is_active() {
     if [[ "$OS" == "Darwin" ]]; then
         pmset -g | grep -q "SleepDisabled[[:space:]]*1"
@@ -30,11 +52,9 @@ is_active() {
 }
 
 stop_worker() {
+    kill_worker || exit 1
     if [[ "$OS" == "Darwin" ]]; then
-        sudo pkill -f "$MARKER" 2>/dev/null
-        sudo pmset -a disablesleep 0
-    else
-        pkill -f "$MARKER" 2>/dev/null
+        psudo pmset -a disablesleep 0 || exit 1
     fi
     rm -f "$STATE"
 }
@@ -49,11 +69,18 @@ end_time() {  # $1 = seconds from now
 
 start_worker() {  # $1 = seconds, or "inf" for indefinitely
     if [[ "$OS" == "Darwin" ]]; then
-        # Ask for the password up front and stop any previous timer
+        if [[ "$1" == "inf" ]]; then
+            # No timer: stays on until 'caf off'. Works passwordless with the
+            # sudoers rule from the README.
+            kill_worker || exit 1
+            psudo pmset -a disablesleep 1 || exit 1
+            return
+        fi
+        # Timed mode starts a root background process, which always needs
+        # sudo: ask for the password up front.
         sudo -v || exit 1
-        sudo pkill -f "$MARKER" 2>/dev/null
+        kill_worker || exit 1
         sudo pmset -a disablesleep 1 || exit 1
-        [[ "$1" == "inf" ]] && return   # no timer: stays on until 'caf off'
         # Root background process that restores sleep when the time is up
         sudo nohup /bin/bash -c "sleep $1; pmset -a disablesleep 0; rm -f '$STATE' # $MARKER" \
             >/dev/null 2>&1 &
@@ -63,7 +90,7 @@ start_worker() {  # $1 = seconds, or "inf" for indefinitely
             echo "caf: systemd-inhibit not found (systemd is required on Linux)." >&2
             exit 1
         }
-        pkill -f "$MARKER" 2>/dev/null
+        kill_worker
         local dur="$1"
         [[ "$dur" == "inf" ]] && dur="infinity"
         nohup systemd-inhibit --what=sleep:idle:handle-lid-switch \

@@ -74,6 +74,49 @@ export PATH="$HOME/.local/bin:$PATH"
 
 Verify with `caf status`.
 
+## Passwordless `caf on` / `caf off` (macOS, e.g. for AI agents)
+
+Typical use: run `caf on` before leaving a long Claude Code task running
+overnight, and tell the agent to run `caf off` when it is done. The agent has
+no terminal to type a sudo password into, so allow **only the exact commands**
+caf needs without a password — not sudo in general:
+
+```sh
+echo "$(whoami) ALL=(root) NOPASSWD: /usr/bin/pmset -a disablesleep 0, /usr/bin/pmset -a disablesleep 1, /usr/bin/pkill -f __caf_worker__" \
+  | sudo tee /etc/sudoers.d/caf >/dev/null
+sudo chmod 440 /etc/sudoers.d/caf
+sudo visudo -cf /etc/sudoers.d/caf   # must print "parsed OK"
+```
+
+If `visudo` reports an error, remove the file right away
+(`sudo rm /etc/sudoers.d/caf`): a broken sudoers file can lock you out of sudo.
+
+After this, `caf on`, `caf off` and `caf status` never ask for a password.
+`caf <h>` still asks for one, because it starts a root timer process. That is
+deliberate: allowing it without a password would mean allowing an arbitrary
+root shell command.
+
+Without the rule, `caf on`/`caf off` run without a terminal fail with a clear
+message instead of hanging.
+
+Example instruction to the agent:
+
+> When the task is completely finished (or if you get stuck), run `caf off`.
+
+Optionally, pre-approve the command in Claude Code so the agent is not stopped
+by a permission prompt at night, e.g. in `~/.claude/settings.json`:
+
+```json
+{ "permissions": { "allow": ["Bash(caf off)", "Bash(caf status)"] } }
+```
+
+To remove the rule: `sudo rm /etc/sudoers.d/caf`.
+
+On Linux none of this is needed: caf uses no sudo there.
+
+For the full Claude Code setup (permissions, `CLAUDE.md` instructions and an
+automatic Stop hook) see [CLAUDE_SETUP.md](CLAUDE_SETUP.md).
+
 ## How it works
 
 | | macOS | Linux |
