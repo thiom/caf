@@ -1,5 +1,6 @@
 #!/bin/bash
 # caf <h>     – prevent sleep for h hours, even with the lid closed (decimals ok: caf 1.5)
+# caf on      – prevent sleep indefinitely, until 'caf off' or 'caf <h>'
 # caf off     – cancel immediately and restore normal sleep
 # caf status  – show current state
 #
@@ -14,7 +15,7 @@ STATE="/tmp/caf.until"
 OS="$(uname -s)"
 
 usage() {
-    echo "Usage: caf <hours> | caf off | caf status" >&2
+    echo "Usage: caf <hours> | caf on | caf off | caf status" >&2
     exit 1
 }
 
@@ -46,12 +47,13 @@ end_time() {  # $1 = seconds from now
     fi
 }
 
-start_worker() {  # $1 = seconds
+start_worker() {  # $1 = seconds, or "inf" for indefinitely
     if [[ "$OS" == "Darwin" ]]; then
         # Ask for the password up front and stop any previous timer
         sudo -v || exit 1
         sudo pkill -f "$MARKER" 2>/dev/null
         sudo pmset -a disablesleep 1 || exit 1
+        [[ "$1" == "inf" ]] && return   # no timer: stays on until 'caf off'
         # Root background process that restores sleep when the time is up
         sudo nohup /bin/bash -c "sleep $1; pmset -a disablesleep 0; rm -f '$STATE' # $MARKER" \
             >/dev/null 2>&1 &
@@ -62,9 +64,11 @@ start_worker() {  # $1 = seconds
             exit 1
         }
         pkill -f "$MARKER" 2>/dev/null
+        local dur="$1"
+        [[ "$dur" == "inf" ]] && dur="infinity"
         nohup systemd-inhibit --what=sleep:idle:handle-lid-switch \
             --who=caf --why="caf $MARKER" --mode=block \
-            /bin/bash -c "sleep $1; rm -f '$STATE' # $MARKER" \
+            /bin/bash -c "sleep $dur; rm -f '$STATE' # $MARKER" \
             >/dev/null 2>&1 &
         disown
         sleep 0.5
@@ -83,9 +87,18 @@ case "$1" in
         echo "caf: normal sleep restored."
         exit 0
         ;;
+    on)
+        start_worker inf
+        echo "indefinitely" > "$STATE"
+        echo "caf: sleep disabled indefinitely, even with the lid closed."
+        echo "     Cancel: caf off   |   Switch to a timer: caf <hours>"
+        exit 0
+        ;;
     status)
         if is_active; then
-            if [[ -f "$STATE" ]]; then
+            if [[ "$(cat "$STATE" 2>/dev/null)" == "indefinitely" ]]; then
+                echo "caf: sleep disabled indefinitely (until 'caf off')."
+            elif [[ -f "$STATE" ]]; then
                 echo "caf: sleep disabled until $(cat "$STATE")."
             else
                 echo "caf: sleep disabled (no scheduled end – run 'caf off')."

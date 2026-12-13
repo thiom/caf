@@ -11,11 +11,14 @@ battery power. `caf` does.
 ```sh
 caf 3        # prevent sleep for 3 hours, even with the lid closed
 caf 1.5      # decimals work too (90 minutes)
+caf on       # prevent sleep indefinitely, until 'caf off' or 'caf <h>'
 caf status   # show whether caf is active and until when
 caf off      # cancel immediately and restore normal sleep
 ```
 
 Running `caf <h>` again while it is active replaces the previous timer.
+`caf <h>` also replaces an indefinite `caf on` with a timer, and `caf on`
+replaces a running timer with indefinite mode.
 
 Example:
 
@@ -77,15 +80,16 @@ Verify with `caf status`.
 |---|---|---|
 | Mechanism | `pmset -a disablesleep 1` | `systemd-inhibit --what=sleep:idle:handle-lid-switch` |
 | Timer | root background process runs `pmset -a disablesleep 0` after *h* hours | inhibitor process exits after *h* hours |
+| `caf on` | `disablesleep` stays on, no timer process | inhibitor runs `sleep infinity` |
 | Needs sudo | yes | no |
 
-The end time is stored in `/tmp/caf.until` for `caf status`.
+The end time (or `indefinitely`) is stored in `/tmp/caf.until` for `caf status`.
 
 ## Caveats
 
 - **macOS, reboot:** if the machine restarts before the timer ends, the
-  background process is gone but `disablesleep` may stay on. Run `caf off`
-  to fix. (On Linux the inhibitor simply disappears on reboot.)
+  background process is gone but `disablesleep` may stay on. The same applies
+  to `caf on`, which by design stays on until you run `caf off`. (On Linux the inhibitor simply disappears on reboot.)
 - A laptop that cannot sleep in a closed bag can **get hot** and drain the
   battery. Use with care.
 - The display may still turn off; that is expected — only system sleep is
